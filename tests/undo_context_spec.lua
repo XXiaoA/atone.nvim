@@ -100,7 +100,7 @@ describe("get_context_by_seq", function()
 
     it("returns the text of every undo state", function()
         for i = 1, 9 do
-            vim.cmd.edit("tests/test" .. i)
+            vim.cmd("noswapfile edit tests/test" .. i) -- other specs open the same fixtures concurrently
             local buf = api.nvim_get_current_buf()
             vim.cmd("silent rundo tests/test" .. i .. ".undo")
             assert_all_states_match(buf)
@@ -113,7 +113,7 @@ describe("get_context_by_seq", function()
     end)
 
     it("copies the undo history only once while browsing it", function()
-        vim.cmd.edit("tests/test9")
+        vim.cmd("noswapfile edit tests/test9")
         local buf = api.nvim_get_current_buf()
         vim.cmd("silent rundo tests/test9.undo")
         local seqs = all_seqs(buf)
