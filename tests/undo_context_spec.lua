@@ -185,6 +185,31 @@ describe("get_context_by_seq", function()
         assert_all_nodes_match(buf)
     end)
 
+    it("notices when `:rundo` replaces the history", function()
+        local function buf_with(texts)
+            local buf = new_buf(100)
+            for _, text in ipairs(texts) do
+                edit(buf, 0, -1, { text })
+            end
+            return buf
+        end
+        local buf = buf_with({ "a", "x" })
+        diff.get_context_by_seq(buf, 0)
+        local other = buf_with({ "q", "r", "x" })
+        local undo_file = os.tmpname()
+        api.nvim_buf_call(other, function()
+            vim.cmd("silent wundo! " .. undo_file)
+        end)
+        local tick = api.nvim_buf_get_changedtick(buf)
+        api.nvim_buf_call(buf, function()
+            vim.cmd("silent rundo " .. undo_file)
+        end)
+        os.remove(undo_file)
+        assert.are.equal(tick, api.nvim_buf_get_changedtick(buf)) -- the case this test is about
+        assert.are.same({ "q" }, diff.get_context_by_seq(buf, 2))
+        assert_all_nodes_match(buf)
+    end)
+
     it("frees its buffer when the buffer it mirrors is unloaded", function()
         local buf = new_buf(100)
         edit(buf, 0, 1, { "edit" })
