@@ -351,15 +351,15 @@ local function init()
     -- register keymaps
     local keymaps_conf = config.opts.keymaps
     for action, lhs in pairs(keymaps_conf.tree) do
-        utils.keymap("n", lhs, actions.actions[action][1], { buffer = M._tree_buf })
+        utils.keymap("n", lhs, actions.actions[action][1], { buffer = M._tree_buf, nowait = true })
         actions.used_mappings[action] = { lhs, actions.actions[action][2] }
     end
     for action, lhs in pairs(keymaps_conf.auto_diff) do
-        utils.keymap("n", lhs, actions.actions[action][1], { buffer = M._auto_diff_buf })
+        utils.keymap("n", lhs, actions.actions[action][1], { buffer = M._auto_diff_buf, nowait = true })
         actions.used_mappings[action] = { lhs, actions.actions[action][2] }
     end
     for action, lhs in pairs(keymaps_conf.help) do
-        utils.keymap("n", lhs, actions.actions[action][1], { buffer = M._help_buf })
+        utils.keymap("n", lhs, actions.actions[action][1], { buffer = M._help_buf, nowait = true })
         actions.used_mappings[action] = { lhs, actions.actions[action][2] }
     end
 end
