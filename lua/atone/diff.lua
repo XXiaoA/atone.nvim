@@ -37,19 +37,12 @@ function M.invalidate_diffopt_cache()
     _diffopt_cache = nil
 end
 
--- Undo nodes are read from a "shadow": a hidden scratch buffer holding a copy of the attached buffer's undo
--- history, in which `:undo N` recreates the text of any node N without touching the attached buffer.
--- Copying the history (`:wundo` + `:rundo`, as in snacks.nvim's undo picker:
--- https://github.com/folke/snacks.nvim/blob/da230e3ca8146da4b73752daaf0a1d07d343c12d/lua/snacks/picker/source/vim.lua#L324)
--- takes time proportional to its size, so it is done once, and the shadow is then kept in step with the attached
--- buffer: moving within the undo tree needs nothing, and a new undo node is replayed on top of its parent.
--- Anything else (e.g. `:undojoin`, or several new nodes at once) falls back to a fresh copy.
--- `:rundo` replaces the history without changing `b:changedtick`, so every read also compares a summary of
--- `undotree()` (~2.6 ms for 8,500 nodes; it scales with their number).
+-- The shadow is a hidden buffer with a copy of the attached buffer's undo history,
+-- where `:undo N` gives the text of node N without touching the attached buffer.
+-- refer to https://github.com/folke/snacks.nvim/blob/da230e3ca8146da4b73752daaf0a1d07d343c12d/lua/snacks/picker/source/vim.lua#L324
 ---@type {src?: integer, buf?: integer, tick?: integer, last_seq?: integer, summary?: string}
 local shadow = {}
 
---- Run `f` with autocommands suppressed.
 ---@param f function
 local function quietly(f)
     local ei = vim.o.eventignore
@@ -76,8 +69,7 @@ local function shadow_undo_to_seq(seq)
     end)
 end
 
---- Free the shadow buffer, if it mirrors `buf` (or unconditionally, if `buf` is nil).
----@param buf integer?
+---@param buf integer? only free the shadow of this buffer
 function M.release_shadow(buf)
     if buf and buf ~= shadow.src then
         return
@@ -95,7 +87,7 @@ local function create_shadow(src)
     M.release_shadow()
     local tmp_undo_file = os.tmpname()
     local buf = api.nvim_create_buf(false, true)
-    -- Must match, so that a replayed undo node evicts the same old nodes as in `src`.
+    -- so that replayed nodes evict the same old nodes
     vim.bo[buf].undolevels = api.nvim_buf_call(src, function()
         return vim.o.undolevels
     end)
@@ -114,7 +106,6 @@ local function create_shadow(src)
     shadow = { src = src, buf = buf }
 end
 
---- Find the parent of undo node `seq` in `undotree().entries` (an `alt` branch shares its node's parent).
 ---@param entries table
 ---@param seq integer
 ---@param parent integer
@@ -134,7 +125,6 @@ local function find_parent(entries, seq, parent)
     end
 end
 
---- Count the undo nodes in `undotree().entries`.
 ---@param entries table
 ---@return integer
 local function count_nodes(entries)
@@ -147,7 +137,7 @@ local function count_nodes(entries)
     return n
 end
 
---- Summarize `undotree()`, to notice a history replaced without a change of `b:changedtick` (`:rundo`).
+--- to detect `:rundo`, which replaces the history without changing `b:changedtick`
 ---@param undotree table
 ---@return string
 local function summarize(undotree)
@@ -164,7 +154,7 @@ local function summarize(undotree)
     return table.concat({ undotree.seq_last, undotree.seq_cur, count, times }, ":")
 end
 
---- Bring the shadow in step with `src` without copying the history again, if possible.
+--- Update the shadow without copying the history again, if possible.
 ---@param src integer
 ---@param undotree table `vim.fn.undotree(src)`
 ---@return boolean success
@@ -174,18 +164,16 @@ local function sync_shadow(src, undotree)
     end
     local lines = get_lines(src)
     if undotree.seq_last == shadow.last_seq then
-        -- Same tree, `src` just moved within it (or was saved); or an edit was merged into an existing
-        -- undo node (`:undojoin`), which the check below rejects.
+        -- no new node (`:undojoin` fails the check below)
         if not pcall(shadow_undo_to_seq, undotree.seq_cur) then
             return false
         end
     elseif undotree.seq_last == shadow.last_seq + 1 and undotree.seq_cur == undotree.seq_last then
-        -- One new undo node, shown by `src`: replay it as a single change on top of its parent.
+        -- one new node: replay it on top of its parent
         local parent = find_parent(undotree.entries, undotree.seq_last, 0)
         if not parent then
             return false
         end
-        -- `:undo` also closes the shadow's previous undo block
         if not pcall(shadow_undo_to_seq, parent) then
             return false
         end
@@ -223,7 +211,7 @@ function M.get_context_by_seq(buf, seq)
     local summary = summarize(undotree)
     local valid = shadow.src == buf and shadow.buf and api.nvim_buf_is_valid(shadow.buf)
     if not (valid and shadow.tick == tick and shadow.summary == summary) then
-        -- A different tree with the same `b:changedtick` means the history was replaced: copy it afresh.
+        -- same tick, different tree: history was replaced
         if (valid and shadow.tick == tick) or not sync_shadow(buf, undotree) then
             create_shadow(buf)
         end

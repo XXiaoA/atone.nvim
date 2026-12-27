@@ -2,7 +2,7 @@
 local diff = require("atone.diff")
 local api = vim.api
 
---- The text of undo node `seq` of `buf`, read from a fresh copy of its undo history.
+--- the previous implementation
 ---@param buf integer
 ---@param seq integer
 ---@return string[]
@@ -50,7 +50,7 @@ local function assert_all_nodes_match(buf)
     end
 end
 
---- How many times `f` copies an undo history (each copy goes through a temp file).
+--- number of history copies made by `f`
 ---@param f function
 ---@return integer
 local function count_copies(f)
@@ -74,15 +74,14 @@ local function new_buf(undolevels)
     return buf
 end
 
---- Make a change to `buf` in a new undo node.
 local function edit(buf, start, end_, lines)
     api.nvim_buf_call(buf, function()
-        vim.bo.undolevels = vim.bo.undolevels -- close the previous undo block
+        vim.bo.undolevels = vim.bo.undolevels -- undo break
     end)
     api.nvim_buf_set_lines(buf, start, end_, false, lines)
 end
 
---- What atone does on refresh: read the current undo node and its parent.
+--- like atone's refresh
 ---@param buf integer
 ---@return integer copies
 local function refresh(buf)
@@ -100,7 +99,7 @@ describe("get_context_by_seq", function()
 
     it("returns the text of every undo node", function()
         for i = 1, 9 do
-            vim.cmd("noswapfile edit tests/test" .. i) -- other specs open the same fixtures concurrently
+            vim.cmd("noswapfile edit tests/test" .. i)
             local buf = api.nvim_get_current_buf()
             vim.cmd("silent rundo tests/test" .. i .. ".undo")
             assert_all_nodes_match(buf)
@@ -205,7 +204,7 @@ describe("get_context_by_seq", function()
             vim.cmd("silent rundo " .. undo_file)
         end)
         os.remove(undo_file)
-        assert.are.equal(tick, api.nvim_buf_get_changedtick(buf)) -- the case this test is about
+        assert.are.equal(tick, api.nvim_buf_get_changedtick(buf))
         assert.are.same({ "q" }, diff.get_context_by_seq(buf, 2))
         assert_all_nodes_match(buf)
     end)
