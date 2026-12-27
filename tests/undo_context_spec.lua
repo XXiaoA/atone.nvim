@@ -2,7 +2,7 @@
 local diff = require("atone.diff")
 local api = vim.api
 
---- The text of undo state `seq` of `buf`, read from a fresh copy of its undo history.
+--- The text of undo node `seq` of `buf`, read from a fresh copy of its undo history.
 ---@param buf integer
 ---@param seq integer
 ---@return string[]
@@ -44,9 +44,9 @@ local function all_seqs(buf)
 end
 
 ---@param buf integer
-local function assert_all_states_match(buf)
+local function assert_all_nodes_match(buf)
     for _, seq in ipairs(all_seqs(buf)) do
-        assert.are.same(reference_context(buf, seq), diff.get_context_by_seq(buf, seq), "undo state " .. seq)
+        assert.are.same(reference_context(buf, seq), diff.get_context_by_seq(buf, seq), "undo node " .. seq)
     end
 end
 
@@ -74,7 +74,7 @@ local function new_buf(undolevels)
     return buf
 end
 
---- Make a change to `buf` in a new undo state.
+--- Make a change to `buf` in a new undo node.
 local function edit(buf, start, end_, lines)
     api.nvim_buf_call(buf, function()
         vim.bo.undolevels = vim.bo.undolevels -- close the previous undo block
@@ -82,7 +82,7 @@ local function edit(buf, start, end_, lines)
     api.nvim_buf_set_lines(buf, start, end_, false, lines)
 end
 
---- What atone does on refresh: read the current undo state and its parent.
+--- What atone does on refresh: read the current undo node and its parent.
 ---@param buf integer
 ---@return integer copies
 local function refresh(buf)
@@ -98,17 +98,17 @@ describe("get_context_by_seq", function()
         require("atone").setup({ ui = { branch_symbols = false } })
     end)
 
-    it("returns the text of every undo state", function()
+    it("returns the text of every undo node", function()
         for i = 1, 9 do
             vim.cmd("noswapfile edit tests/test" .. i) -- other specs open the same fixtures concurrently
             local buf = api.nvim_get_current_buf()
             vim.cmd("silent rundo tests/test" .. i .. ".undo")
-            assert_all_states_match(buf)
+            assert_all_nodes_match(buf)
             vim.cmd("bwipeout!")
         end
     end)
 
-    it("returns nothing for a negative undo state", function()
+    it("returns nothing for a negative undo node", function()
         assert.are.same({}, diff.get_context_by_seq(new_buf(100), -1))
     end)
 
@@ -151,7 +151,7 @@ describe("get_context_by_seq", function()
         edit(buf, 0, -1, { "a", "whole", "new", "text" })
         assert.are.equal(0, refresh(buf))
 
-        assert_all_states_match(buf)
+        assert_all_nodes_match(buf)
     end)
 
     it("copies the history again when it changes in other ways", function()
@@ -163,17 +163,17 @@ describe("get_context_by_seq", function()
         assert.are.equal(0, refresh(buf))
         api.nvim_buf_call(buf, function()
             vim.cmd("undojoin")
-            api.nvim_buf_set_lines(buf, 2, 3, false, { "into one undo state" })
+            api.nvim_buf_set_lines(buf, 2, 3, false, { "into one undo node" })
         end)
         assert.are.equal(1, refresh(buf))
         edit(buf, 3, 4, { "two edits" })
         edit(buf, 4, 5, { "between refreshes" })
         assert.are.equal(1, refresh(buf))
 
-        assert_all_states_match(buf)
+        assert_all_nodes_match(buf)
     end)
 
-    it("drops the same old undo states as the buffer once 'undolevels' is reached", function()
+    it("drops the same old undo nodes as the buffer once 'undolevels' is reached", function()
         local buf = new_buf(3)
         refresh(buf)
         local copies = 0
@@ -182,7 +182,7 @@ describe("get_context_by_seq", function()
             copies = copies + refresh(buf)
         end
         assert.are.equal(0, copies)
-        assert_all_states_match(buf)
+        assert_all_nodes_match(buf)
     end)
 
     it("frees its buffer when the buffer it mirrors is unloaded", function()
