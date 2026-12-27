@@ -126,6 +126,12 @@ function M.setup(user_opts)
         pattern = "diffopt",
         callback = require("atone.diff").invalidate_diffopt_cache,
     })
+    api.nvim_create_autocmd("BufUnload", {
+        group = core.augroup,
+        callback = function(ctx)
+            require("atone.diff").release_shadow(ctx.buf)
+        end,
+    })
     api.nvim_create_autocmd({ "TextChanged", "InsertLeave" }, {
         group = core.augroup,
         callback = function(ctx)

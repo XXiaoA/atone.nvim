@@ -37,8 +37,168 @@ function M.invalidate_diffopt_cache()
     _diffopt_cache = nil
 end
 
+-- The shadow is a hidden buffer with a copy of the attached buffer's undo history,
+-- where `:undo N` gives the text of node N without touching the attached buffer.
+-- refer to https://github.com/folke/snacks.nvim/blob/da230e3ca8146da4b73752daaf0a1d07d343c12d/lua/snacks/picker/source/vim.lua#L324
+---@type {src?: integer, buf?: integer, tick?: integer, last_seq?: integer, summary?: string}
+local shadow = {}
+
+---@param f function
+local function quietly(f)
+    local ei = vim.o.eventignore
+    vim.o.eventignore = "all"
+    local ok, err = pcall(f)
+    vim.o.eventignore = ei
+    if not ok then
+        error(err, 0)
+    end
+end
+
+---@param buf integer
+---@return string[]
+local function get_lines(buf)
+    return api.nvim_buf_get_lines(buf, 0, -1, false)
+end
+
+---@param seq integer
+local function shadow_undo_to_seq(seq)
+    quietly(function()
+        api.nvim_buf_call(shadow.buf, function()
+            vim.cmd("silent undo " .. seq)
+        end)
+    end)
+end
+
+---@param buf integer? only free the shadow of this buffer
+function M.release_shadow(buf)
+    if buf and buf ~= shadow.src then
+        return
+    end
+    if shadow.buf and api.nvim_buf_is_valid(shadow.buf) then
+        quietly(function()
+            api.nvim_buf_delete(shadow.buf, { force = true })
+        end)
+    end
+    shadow = {}
+end
+
+---@param src integer
+local function create_shadow(src)
+    M.release_shadow()
+    local tmp_undo_file = os.tmpname()
+    local buf = api.nvim_create_buf(false, true)
+    -- so that replayed nodes evict the same old nodes
+    vim.bo[buf].undolevels = api.nvim_buf_call(src, function()
+        return vim.o.undolevels
+    end)
+    vim.bo[buf].swapfile = false
+    quietly(function()
+        api.nvim_buf_set_lines(buf, 0, -1, false, get_lines(src))
+        api.nvim_buf_call(src, function()
+            vim.cmd("silent wundo! " .. vim.fn.fnameescape(tmp_undo_file))
+        end)
+        api.nvim_buf_call(buf, function()
+            ---@diagnostic disable-next-line: param-type-mismatch
+            pcall(vim.cmd, "silent rundo " .. vim.fn.fnameescape(tmp_undo_file))
+        end)
+    end)
+    os.remove(tmp_undo_file)
+    shadow = { src = src, buf = buf }
+end
+
+---@param entries table
+---@param seq integer
+---@param parent integer
+---@return integer?
+local function find_parent(entries, seq, parent)
+    for _, entry in ipairs(entries) do
+        if entry.seq == seq then
+            return parent
+        end
+        if entry.alt then
+            local p = find_parent(entry.alt, seq, parent)
+            if p then
+                return p
+            end
+        end
+        parent = entry.seq
+    end
+end
+
+---@param entries table
+---@return integer
+local function count_nodes(entries)
+    local n = #entries
+    for _, entry in ipairs(entries) do
+        if entry.alt then
+            n = n + count_nodes(entry.alt)
+        end
+    end
+    return n
+end
+
+--- to detect `:rundo`, which replaces the history without changing `b:changedtick`
+---@param undotree table
+---@return string
+local function summarize(undotree)
+    local count, times = 0, 0
+    local function walk(entries)
+        for _, entry in ipairs(entries) do
+            count, times = count + 1, times + (entry.time or 0)
+            if entry.alt then
+                walk(entry.alt)
+            end
+        end
+    end
+    walk(undotree.entries)
+    return table.concat({ undotree.seq_last, undotree.seq_cur, count, times }, ":")
+end
+
+--- Update the shadow without copying the history again, if possible.
+---@param src integer
+---@param undotree table `vim.fn.undotree(src)`
+---@return boolean success
+local function sync_shadow(src, undotree)
+    if shadow.src ~= src or not (shadow.buf and api.nvim_buf_is_valid(shadow.buf)) then
+        return false
+    end
+    local lines = get_lines(src)
+    if undotree.seq_last == shadow.last_seq then
+        -- no new node (`:undojoin` fails the check below)
+        if not pcall(shadow_undo_to_seq, undotree.seq_cur) then
+            return false
+        end
+    elseif undotree.seq_last == shadow.last_seq + 1 and undotree.seq_cur == undotree.seq_last then
+        -- one new node: replay it on top of its parent
+        local parent = find_parent(undotree.entries, undotree.seq_last, 0)
+        if not parent then
+            return false
+        end
+        if not pcall(shadow_undo_to_seq, parent) then
+            return false
+        end
+        local old = get_lines(shadow.buf)
+        local first, last_old, last_new = 1, #old, #lines
+        while first <= last_old and first <= last_new and old[first] == lines[first] do
+            first = first + 1
+        end
+        while last_old >= first and last_new >= first and old[last_old] == lines[last_new] do
+            last_old, last_new = last_old - 1, last_new - 1
+        end
+        quietly(function()
+            api.nvim_buf_set_lines(shadow.buf, first - 1, last_old, false, vim.list_slice(lines, first, last_new))
+        end)
+    else
+        return false
+    end
+    local shadow_tree = vim.fn.undotree(shadow.buf)
+    return shadow_tree.seq_last == undotree.seq_last
+        and shadow_tree.seq_cur == undotree.seq_cur
+        and count_nodes(shadow_tree.entries) == count_nodes(undotree.entries)
+        and vim.deep_equal(get_lines(shadow.buf), lines)
+end
+
 --- get the buffer context in nth undo node
---- refer to https://github.com/folke/snacks.nvim/blob/da230e3ca8146da4b73752daaf0a1d07d343c12d/lua/snacks/picker/source/vim.lua#L324
 ---@param buf integer
 ---@param seq integer
 ---@return string[]
@@ -46,29 +206,19 @@ function M.get_context_by_seq(buf, seq)
     if seq < 0 then
         return {}
     end
-
-    -- the tmp file where the undo history is saved
-    local tmp_undo_file = os.tmpname()
-    local result = {}
-
-    local ei = vim.o.eventignore
-    vim.o.eventignore = "all"
-    local tmpbuf = api.nvim_create_buf(false, true)
-    vim.bo[tmpbuf].swapfile = false
-    api.nvim_buf_set_lines(tmpbuf, 0, -1, false, api.nvim_buf_get_lines(buf, 0, -1, false))
-    api.nvim_buf_call(buf, function()
-        vim.cmd("silent wundo! " .. tmp_undo_file)
-    end)
-    api.nvim_buf_call(tmpbuf, function()
-        ---@diagnostic disable-next-line: param-type-mismatch
-        pcall(vim.cmd, "silent rundo " .. tmp_undo_file)
-        vim.cmd("noautocmd silent undo " .. seq)
-        result = api.nvim_buf_get_lines(tmpbuf, 0, -1, false)
-    end)
-    vim.o.eventignore = ei
-    vim.api.nvim_buf_delete(tmpbuf, { force = true })
-    os.remove(tmp_undo_file)
-    return result
+    local tick = api.nvim_buf_get_changedtick(buf)
+    local undotree = vim.fn.undotree(buf)
+    local summary = summarize(undotree)
+    local valid = shadow.src == buf and shadow.buf and api.nvim_buf_is_valid(shadow.buf)
+    if not (valid and shadow.tick == tick and shadow.summary == summary) then
+        -- same tick, different tree: history was replaced
+        if (valid and shadow.tick == tick) or not sync_shadow(buf, undotree) then
+            create_shadow(buf)
+        end
+        shadow.tick, shadow.last_seq, shadow.summary = tick, undotree.seq_last, summary
+    end
+    shadow_undo_to_seq(seq)
+    return get_lines(shadow.buf)
 end
 
 function M.get_diff(ctx1, ctx2)
